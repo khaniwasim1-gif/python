@@ -1,0 +1,69 @@
+
+# Step 1: Import libraries
+import numpy as np
+import matplotlib.pyplot as plt
+
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import accuracy_score, confusion_matrix
+from sklearn.model_selection import train_test_split
+
+# Step 2: Create dataset
+hours = np.array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]).reshape(-1, 1)
+
+# 0 = Fail, 1 = Pass
+results = np.array([0, 0, 0, 0, 1, 1, 1, 1, 1, 1])
+
+# Step 3: Split dataset
+X_train, X_test, y_train, y_test = train_test_split(
+    hours, results, test_size=0.2, random_state=42,
+    stratify=results
+)
+
+# Step 4: Create model
+model = LogisticRegression()
+
+# Step 5: Train model
+model.fit(X_train, y_train)
+
+# Step 6: Predict results
+y_pred = model.predict(X_test)
+
+print("Predictions:", y_pred)
+print("Actual Results:", y_test)
+
+# Step 7: Check accuracy
+accuracy = accuracy_score(y_test, y_pred)
+print("Accuracy:", accuracy)
+
+# Step 8: Predict new student
+new_student = [[6]]
+
+prediction = model.predict(new_student)
+probability = model.predict_proba(new_student)
+
+if prediction[0] == 1:
+    print("Student Result: Pass")
+else:
+    print("Student Result: Fail")
+
+print("Pass Probability:", probability[0][1])
+
+# Step 9: Confusion Matrix
+print("Confusion Matrix:")
+print(confusion_matrix(y_test, y_pred))
+
+# Step 10: Draw graph
+plt.scatter(hours, results, label="Actual Results")
+
+x_values = np.linspace(1, 10, 100).reshape(-1, 1)
+y_values = model.predict_proba(x_values)[:, 1]
+
+plt.plot(x_values, y_values, label="Logistic Regression")
+plt.axhline(0.5, linestyle="--", label="Threshold 0.5")
+
+plt.title("Logistic Regression")
+plt.xlabel("Study Hours")
+plt.ylabel("Probability of Passing")
+plt.legend()
+plt.grid()
+plt.show()
