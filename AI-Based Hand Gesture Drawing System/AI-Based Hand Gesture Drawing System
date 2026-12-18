@@ -1,0 +1,319 @@
+
+# ==========================================
+# AI GESTURE DRAWING - GOOGLE COLAB
+# FIXED CAMERA INITIALIZATION
+# ==========================================
+
+!pip install -q mediapipe opencv-python
+
+import cv2
+import mediapipe as mp
+import numpy as np
+import base64
+import os
+import time
+import urllib.request
+
+from IPython.display import display, Javascript
+from google.colab.output import eval_js
+
+# 1. Download model
+MODEL = "hand_landmarker.task"
+
+if not os.path.exists(MODEL):
+    urllib.request.urlretrieve(
+        "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+        MODEL
+    )
+
+# 2. Initialize MediaPipe
+options = mp.tasks.vision.HandLandmarkerOptions(
+    base_options=mp.tasks.BaseOptions(
+        model_asset_path=MODEL
+    ),
+    running_mode=mp.tasks.vision.RunningMode.IMAGE,
+    num_hands=1
+)
+
+detector = mp.tasks.vision.HandLandmarker.create_from_options(options)
+
+# 3. Drawing settings
+canvas = None
+previous_x, previous_y = 0, 0
+brush_size = 8
+
+colors = {
+    "green": (0, 255, 0),
+    "red": (0, 0, 255),
+    "blue": (255, 0, 0),
+    "yellow": (0, 255, 255),
+    "purple": (255, 0, 255),
+    "white": (255, 255, 255)
+}
+
+# 4. Start browser webcam
+display(Javascript("""
+window.gestureReady = false;
+window.gestureRunning = false;
+
+window.startGestureCamera = async function() {
+
+    const old = document.getElementById("gesture-app");
+    if (old) old.remove();
+
+    const box = document.createElement("div");
+    box.id = "gesture-app";
+
+    box.innerHTML = `
+        <h3>AI Gesture Drawing</h3>
+        <video id="gesture-video" autoplay playsinline
+            style="display:none"></video>
+        <canvas id="gesture-canvas"
+            width="640" height="480"
+            style="display:none"></canvas>
+        <img id="gesture-output"
+            style="width:100%;max-width:640px;border:2px solid gray">
+        <p>
+        <button onclick="gestureColor('green')">Green</button>
+        <button onclick="gestureColor('red')">Red</button>
+        <button onclick="gestureColor('blue')">Blue</button>
+        <button onclick="gestureColor('yellow')">Yellow</button>
+        <button onclick="gestureColor('purple')">Purple</button>
+        <button onclick="gestureColor('white')">White</button>
+        </p>
+        <button onclick="gestureClear()">Clear</button>
+        <button onclick="gestureSave()">Save Drawing</button>
+        <button onclick="gestureStop()">Stop Camera</button>
+        <p id="gesture-status">Requesting camera...</p>
+    `;
+
+    document.body.appendChild(box);
+
+    const video = box.querySelector("#gesture-video");
+    const capture = box.querySelector("#gesture-canvas");
+    const output = box.querySelector("#gesture-output");
+    const status = box.querySelector("#gesture-status");
+
+    window.gestureState = {
+        running: true,
+        color: "green",
+        clear: false,
+        save: false
+    };
+
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+            video: {width: 640, height: 480}
+        });
+
+        video.srcObject = stream;
+        await video.play();
+
+        window.gestureFrame = function() {
+            const ctx = capture.getContext("2d");
+            ctx.drawImage(video, 0, 0, 640, 480);
+            return capture.toDataURL("image/jpeg", 0.75).split(",")[1];
+        };
+
+        window.gestureShow = function(data) {
+            output.src = "data:image/jpeg;base64," + data;
+        };
+
+        window.gestureGet = function() {
+            return window.gestureState;
+        };
+
+        window.gestureColor = function(color) {
+            window.gestureState.color = color;
+        };
+
+        window.gestureClear = function() {
+            window.gestureState.clear = true;
+        };
+
+        window.gestureSave = function() {
+            window.gestureState.save = true;
+        };
+
+        window.gestureStop = function() {
+            window.gestureState.running = false;
+            stream.getTracks().forEach(t => t.stop());
+            status.innerText = "Camera stopped";
+        };
+
+        window.gestureStatus = function(message) {
+            status.innerText = message;
+        };
+
+        window.gestureReady = true;
+        window.gestureRunning = true;
+        status.innerText = "Camera started! Show your hand.";
+
+    } catch (error) {
+        status.innerText = "Camera error: " + error.message;
+        throw error;
+    }
+};
+"""))
+
+# 5. Wait for browser JavaScript setup
+print("Starting webcam... Allow camera access.")
+
+eval_js("startGestureCamera()")
+
+# Wait until webcam functions are ready
+for _ in range(100):
+    ready = eval_js("window.gestureReady === true")
+    if ready:
+        break
+    time.sleep(0.2)
+
+if not ready:
+    detector.close()
+    raise RuntimeError("Camera did not initialize. Check browser permissions.")
+
+print("Camera ready! Start drawing.")
+
+# 6. Main drawing loop
+try:
+
+    while True:
+
+        controls = eval_js("gestureGet()")
+
+        if not controls["running"]:
+            break
+
+        # Read webcam frame
+        data = eval_js("gestureFrame()")
+
+        frame_bytes = base64.b64decode(data)
+
+        frame = cv2.imdecode(
+            np.frombuffer(frame_bytes, np.uint8),
+            cv2.IMREAD_COLOR
+        )
+
+        if frame is None:
+            continue
+
+        frame = cv2.flip(frame, 1)
+
+        h, w, _ = frame.shape
+
+        if canvas is None:
+            canvas = np.zeros((h, w, 3), dtype=np.uint8)
+
+        draw_color = colors.get(
+            controls["color"], colors["green"]
+        )
+
+        # Clear drawing
+        if controls["clear"]:
+            canvas[:] = 0
+            previous_x, previous_y = 0, 0
+            eval_js("gestureState.clear = false")
+
+        # Detect hand
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+        mp_image = mp.Image(
+            image_format=mp.ImageFormat.SRGB,
+            data=rgb
+        )
+
+        results = detector.detect(mp_image)
+
+        if results.hand_landmarks:
+
+            for hand in results.hand_landmarks:
+
+                points = [
+                    (int(p.x * w), int(p.y * h))
+                    for p in hand
+                ]
+
+                # Hand connections
+                connections = [
+                    (0,1),(1,2),(2,3),(3,4),
+                    (0,5),(5,6),(6,7),(7,8),
+                    (5,9),(9,10),(10,11),(11,12),
+                    (9,13),(13,14),(14,15),(15,16),
+                    (13,17),(17,18),(18,19),(19,20),
+                    (0,17)
+                ]
+
+                for a, b in connections:
+                    cv2.line(
+                        frame, points[a], points[b],
+                        (0,255,255), 2
+                    )
+
+                for point in points:
+                    cv2.circle(frame, point, 4, (255,0,255), -1)
+
+                x1, y1 = points[8]
+                x2, y2 = points[12]
+
+                distance = np.hypot(x2-x1, y2-y1)
+
+                if distance > 40:
+
+                    cv2.circle(
+                        frame, (x1,y1), 10,
+                        draw_color, -1
+                    )
+
+                    if previous_x == 0:
+                        previous_x, previous_y = x1, y1
+
+                    cv2.line(
+                        canvas,
+                        (previous_x, previous_y),
+                        (x1, y1),
+                        draw_color,
+                        brush_size
+                    )
+
+                    previous_x, previous_y = x1, y1
+
+                else:
+                    previous_x, previous_y = 0, 0
+
+        else:
+            previous_x, previous_y = 0, 0
+
+        # Combine camera and canvas
+        output = cv2.add(frame, canvas)
+
+        cv2.putText(
+            output,
+            "AI GESTURE DRAWING",
+            (15, 35),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.8,
+            (0,255,255),
+            2
+        )
+
+        # Save image
+        if controls["save"]:
+            cv2.imwrite("my_drawing.png", canvas)
+            eval_js("gestureState.save = false")
+            eval_js("gestureStatus('Drawing saved!')")
+
+        # Display image
+        success, encoded = cv2.imencode(".jpg", output)
+
+        if success:
+            encoded_data = base64.b64encode(
+                encoded.tobytes()
+            ).decode("utf-8")
+
+            eval_js(
+                "gestureShow('" + encoded_data + "')"
+            )
+
+finally:
+    detector.close()
+    print("Gesture Drawing stopped.")
