@@ -1,0 +1,265 @@
+# ==========================================
+# AI GESTURE DRAWING - GOOGLE COLAB (FAST)
+# ==========================================
+!pip install -q mediapipe opencv-python
+
+import cv2
+import mediapipe as mp
+import numpy as np
+import base64, os, time, json, urllib.request
+
+from IPython.display import display, Javascript
+from google.colab.output import eval_js
+
+# ------------------------------------------
+# 1. Download hand model
+# ------------------------------------------
+MODEL = "hand_landmarker.task"
+if not os.path.exists(MODEL):
+    urllib.request.urlretrieve(
+        "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+        MODEL)
+
+# ------------------------------------------
+# 2. Initialize MediaPipe (VIDEO mode = faster tracking)
+# ------------------------------------------
+options = mp.tasks.vision.HandLandmarkerOptions(
+    base_options=mp.tasks.BaseOptions(model_asset_path=MODEL),
+    running_mode=mp.tasks.vision.RunningMode.VIDEO,
+    num_hands=1)
+detector = mp.tasks.vision.HandLandmarker.create_from_options(options)
+
+# ------------------------------------------
+# 3. Browser side: camera, drawing, buttons
+# ------------------------------------------
+display(Javascript("""
+window.gestureReady = false;
+window.gestureError = null;
+
+window.startGestureCamera = async function() {
+  window.gestureReady = false;
+  window.gestureError = null;
+
+  const old = document.getElementById("gesture-app");
+  if (old) old.remove();
+
+  const box = document.createElement("div");
+  box.id = "gesture-app";
+  box.innerHTML = `
+    <h3>AI Gesture Drawing</h3>
+    <div style="position:relative;width:640px;max-width:100%;transform:scaleX(-1);border:2px solid gray">
+      <video id="gv" autoplay playsinline style="width:100%;display:block"></video>
+      <canvas id="gstroke" width="640" height="480"
+        style="position:absolute;left:0;top:0;width:100%;height:100%"></canvas>
+      <canvas id="ghand" width="640" height="480"
+        style="position:absolute;left:0;top:0;width:100%;height:100%"></canvas>
+    </div>
+    <p>
+      <button onclick="gestureColor('#00ff00')">Green</button>
+      <button onclick="gestureColor('#ff0000')">Red</button>
+      <button onclick="gestureColor('#0000ff')">Blue</button>
+      <button onclick="gestureColor('#ffff00')">Yellow</button>
+      <button onclick="gestureColor('#ff00ff')">Purple</button>
+      <button onclick="gestureColor('#ffffff')">White</button>
+    </p>
+    <button onclick="gestureClear()">Clear</button>
+    <button onclick="gestureSave()">Save Drawing</button>
+    <button onclick="gestureStop()">Stop Camera</button>
+    <p id="gstatus">Requesting camera...</p>`;
+  document.body.appendChild(box);
+
+  const video = box.querySelector("#gv");
+  const stroke = box.querySelector("#gstroke").getContext("2d");
+  const hand = box.querySelector("#ghand").getContext("2d");
+  const status = box.querySelector("#gstatus");
+
+  const cap = document.createElement("canvas");
+  cap.width = 320; cap.height = 240;
+  const capCtx = cap.getContext("2d");
+
+  const W = 640, H = 480;
+  let color = "#00ff00", running = true, prev = null;
+
+  const links = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],
+                 [5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],
+                 [13,17],[17,18],[18,19],[19,20],[0,17]];
+
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error("Camera API not available in this browser/page.");
+    }
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {width: 640, height: 480}
+    });
+    video.srcObject = stream;
+    await video.play();
+
+    window.gestureColor = c => { color = c; };
+
+    window.gestureClear = () => {
+      stroke.clearRect(0, 0, W, H);
+      prev = null;
+    };
+
+    window.gestureSave = () => {
+      const t = document.createElement("canvas");
+      t.width = W; t.height = H;
+      const c = t.getContext("2d");
+      c.fillStyle = "black"; c.fillRect(0, 0, W, H);
+      c.translate(W, 0); c.scale(-1, 1);
+      c.drawImage(stroke.canvas, 0, 0);
+      const a = document.createElement("a");
+      a.href = t.toDataURL("image/png");
+      a.download = "my_drawing.png";
+      a.click();
+      status.innerText = "Drawing saved!";
+    };
+
+    window.gestureStop = () => {
+      running = false;
+      stream.getTracks().forEach(t => t.stop());
+      status.innerText = "Camera stopped";
+    };
+
+    // One call per frame: draws the last result, returns the next frame
+    window.gestureStep = function(r) {
+      hand.clearRect(0, 0, W, H);
+
+      if (r && r.hand) {
+        hand.strokeStyle = "#00ffff";
+        hand.lineWidth = 2;
+        for (const [a, b] of links) {
+          hand.beginPath();
+          hand.moveTo(r.hand[a][0] * W, r.hand[a][1] * H);
+          hand.lineTo(r.hand[b][0] * W, r.hand[b][1] * H);
+          hand.stroke();
+        }
+        hand.fillStyle = "#ff00ff";
+        for (const p of r.hand) {
+          hand.beginPath();
+          hand.arc(p[0] * W, p[1] * H, 4, 0, 6.3);
+          hand.fill();
+        }
+
+        if (r.draw) {
+          const x = r.hand[8][0] * W, y = r.hand[8][1] * H;
+          hand.fillStyle = color;
+          hand.beginPath();
+          hand.arc(x, y, 10, 0, 6.3);
+          hand.fill();
+
+          if (prev) {
+            stroke.strokeStyle = color;
+            stroke.lineWidth = 8;
+            stroke.lineCap = "round";
+            stroke.beginPath();
+            stroke.moveTo(prev[0], prev[1]);
+            stroke.lineTo(x, y);
+            stroke.stroke();
+          }
+          prev = [x, y];
+        } else {
+          prev = null;
+        }
+      } else {
+        prev = null;
+      }
+
+      capCtx.drawImage(video, 0, 0, 320, 240);
+      return {
+        running: running,
+        frame: cap.toDataURL("image/jpeg", 0.6).split(",")[1]
+      };
+    };
+
+    window.gestureReady = true;
+    status.innerText = "Camera started! Show your hand.";
+
+  } catch (e) {
+    window.gestureError = e.name + ": " + e.message;
+    status.innerText = "Camera error: " + window.gestureError;
+  }
+};
+"""))
+
+# ------------------------------------------
+# 4. Start camera (with clear error messages)
+# ------------------------------------------
+print("Starting webcam... Allow camera access when the browser asks.")
+
+try:
+    eval_js("startGestureCamera()")
+except Exception:
+    pass  # errors are reported through window.gestureError below
+
+ready, error = False, None
+for _ in range(150):
+    ready = eval_js("window.gestureReady === true")
+    error = eval_js("window.gestureError")
+    if ready or error:
+        break
+    time.sleep(0.2)
+
+if error or not ready:
+    detector.close()
+    msg = error or "Timed out waiting for the camera."
+    if "NotAllowed" in msg or "Permission" in msg:
+        raise RuntimeError(
+            "Camera blocked. Click the lock icon in the address bar, set Camera to "
+            "'Allow' for colab.research.google.com, reload the page, and run again. "
+            "Also check your OS camera privacy settings and close other apps using the camera.")
+    elif "NotFound" in msg:
+        raise RuntimeError("No camera found. Connect a webcam and run again.")
+    elif "NotReadable" in msg:
+        raise RuntimeError("Camera is in use by another app (Zoom, Teams, OBS...). Close it and run again.")
+    else:
+        raise RuntimeError("Camera failed: " + msg)
+
+print("Camera ready! Start drawing.")
+
+# ------------------------------------------
+# 5. Main loop: detect hand, send coordinates back
+# ------------------------------------------
+result, last_ts = "null", 0
+
+try:
+    while True:
+        msg = eval_js("gestureStep(" + result + ")")
+
+        if not msg["running"]:
+            break
+
+        frame = cv2.imdecode(
+            np.frombuffer(base64.b64decode(msg["frame"]), np.uint8),
+            cv2.IMREAD_COLOR)
+
+        if frame is None:
+            result = "null"
+            continue
+
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+        ts = max(int(time.time() * 1000), last_ts + 1)  # timestamps must increase
+        last_ts = ts
+
+        res = detector.detect_for_video(
+            mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts)
+
+        if res.hand_landmarks:
+            lm = res.hand_landmarks[0]
+
+            # distance between index tip (8) and middle tip (12), in 640x480 pixels
+            dist = np.hypot((lm[12].x - lm[8].x) * 640,
+                            (lm[12].y - lm[8].y) * 480)
+
+            result = json.dumps({
+                "hand": [[round(p.x, 4), round(p.y, 4)] for p in lm],
+                "draw": bool(dist > 40)
+            })
+        else:
+            result = "null"
+
+finally:
+    detector.close()
+    print("Gesture Drawing stopped.")
